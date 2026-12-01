@@ -152,6 +152,26 @@ func Test_CalcCosine(t *testing.T) {
 	assert.Equal(t, expected, distance)
 }
 
+func TestCalcFloatDistanceSinglePair(t *testing.T) {
+	left := []float32{3, 4}
+	right := []float32{0, 5}
+	for _, tc := range []struct {
+		metric string
+		want   float32
+	}{
+		{metric: L2, want: 10},
+		{metric: IP, want: 20},
+		{metric: "cosine", want: 0.8},
+	} {
+		t.Run(tc.metric, func(t *testing.T) {
+			got, err := CalcFloatDistance(2, left, right, tc.metric)
+			if assert.NoError(t, err) {
+				assert.Equal(t, []float32{tc.want}, got)
+			}
+		})
+	}
+}
+
 func Test_CalcFloatDistance(t *testing.T) {
 	var dim int64 = 128
 	var leftNum int64 = 10

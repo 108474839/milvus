@@ -102,8 +102,8 @@ func CalcFFBatch(dim int64, left []float32, lIndex int64, right []float32, metri
 	}
 }
 
-// CalcFloatDistance calculate float distance by given metric
-// it will checks input, and calculate the distance concurrently
+// CalcFloatDistance validates the inputs and calculates pairwise distances.
+// A single pair is evaluated synchronously, and batches use workers.
 func CalcFloatDistance(dim int64, left, right []float32, metric string) ([]float32, error) {
 	if dim <= 0 {
 		err := merr.WrapErrParameterInvalidMsg("invalid dimension")
@@ -128,6 +128,11 @@ func CalcFloatDistance(dim int64, left, right []float32, metric string) ([]float
 
 	leftNum := int64(len(left)) / dim
 	rightNum := int64(len(right)) / dim
+	if leftNum == 1 && rightNum == 1 {
+		result := make([]float32, 1)
+		CalcFFBatch(dim, left, 0, right, metricUpper, &result)
+		return result, nil
+	}
 
 	distArray := make([]float32, leftNum*rightNum)
 
