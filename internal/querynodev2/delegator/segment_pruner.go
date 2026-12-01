@@ -220,6 +220,7 @@ func FilterSegmentsByVector(partitionStats *storage.PartitionStatsSnapshot,
 	// 1. calculate vectors' distances
 	neededSegments := make(map[UniqueID]struct{})
 	for _, vecBytes := range vectorBytes {
+		var queryVector []float32
 		segmentsToSearch := make([]segmentDisStruct, 0)
 		for segId, segStats := range partitionStats.SegmentStats {
 			// here, we do not skip needed segments required by former query vector
@@ -236,8 +237,11 @@ func FilterSegmentsByVector(partitionStats *storage.PartitionStatsSnapshot,
 					var disErr error
 					switch keyField.GetDataType() {
 					case schemapb.DataType_FloatVector:
-						dis, disErr = clustering.CalcVectorDistance(dim, keyField.GetDataType(),
-							vecBytes, fieldStat.Centroids[0].GetValue().([]float32), searchReq.GetMetricType())
+						if queryVector == nil {
+							queryVector = clustering.DeserializeFloatVector(vecBytes)
+						}
+						dis, disErr = distance.CalcFloatDistance(dim, queryVector,
+							fieldStat.Centroids[0].GetValue().([]float32), searchReq.GetMetricType())
 					default:
 						neededSegments[segId] = struct{}{}
 						disErr = merr.WrapErrParameterInvalid(schemapb.DataType_FloatVector, keyField.GetDataType(),
