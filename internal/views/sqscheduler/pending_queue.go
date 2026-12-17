@@ -62,8 +62,15 @@ type handlePendingQueue struct {
 	depth int
 }
 
+func (h *SQHandle) precedes(other *SQHandle) bool {
+	if h.background != other.background {
+		return !h.background
+	}
+	return h.rank < other.rank
+}
+
 func newHandlePendingQueue() *handlePendingQueue {
-	less := func(a, b *handleLane) bool { return a.owner.rank < b.owner.rank }
+	less := func(a, b *handleLane) bool { return a.owner.precedes(b.owner) }
 	setIndex := func(l *handleLane, i int) { l.index = i }
 	return &handlePendingQueue{
 		cpu:          typeutil.NewIndexedHeap(less, setIndex),
@@ -101,7 +108,7 @@ func (q *handlePendingQueue) peek(gpuAvailable bool) *stageTask {
 		lane = q.cpu.Peek()
 	}
 	if gpuAvailable && q.gpu.Len() > 0 {
-		if gpu := q.gpu.Peek(); lane == nil || gpu.owner.rank < lane.owner.rank {
+		if gpu := q.gpu.Peek(); lane == nil || gpu.owner.precedes(lane.owner) {
 			lane = gpu
 		}
 	}

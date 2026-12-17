@@ -25,8 +25,8 @@ type SQScheduler struct {
 	queue         pendingQueue
 	handles       map[*SQHandle]struct{}
 	slots         executionSlots
-	cpuAdmission  admissionQueue
-	gpuAdmission  admissionQueue
+	foreground    admissionQueues
+	background    admissionQueues
 	lastCleanup   atomic.Pointer[time.Time]
 	canceled      chan *SQHandle
 	stop          chan struct{}

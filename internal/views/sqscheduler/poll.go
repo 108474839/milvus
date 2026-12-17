@@ -70,6 +70,15 @@ func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.slots.release(primary.gpu)
+	// A worker can reclaim a slot for either a successor or another pending
+	// segment without going through dispatchLoop. Yield on both paths. All
+	// members of this physical task share one class, so advancing them cannot
+	// publish new foreground work while we hold mu.
+	yieldSlot := false
+	if primary.owner.background {
+		head := s.queue.peek(s.slots.gpuAvailable())
+		yieldSlot = head != nil && !head.request.owner.background
+	}
 	var local *physicalTask
 	published := false
 	for i, e := range task.members {
@@ -82,7 +91,7 @@ func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error,
 			continue
 		}
 		// A follower can inherit the slot only when the primary has no work.
-		if local == nil && s.slots.available(ready.gpu) &&
+		if !yieldSlot && local == nil && s.slots.available(ready.gpu) &&
 			(ready.owner == primary.owner || primary.owner.pendingLocked() == nil) {
 			local = s.claimLocalLocked(ready)
 		}
@@ -97,7 +106,7 @@ func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error,
 	}
 	// A stage can still have unclaimed segments, or another branch may be
 	// runnable. Reuse the dispatcher's claim path, including NQ matching.
-	for local == nil {
+	for !yieldSlot && local == nil {
 		head := primary.owner.pendingLocked()
 		if head == nil {
 			break

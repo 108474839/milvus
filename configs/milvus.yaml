@@ -1837,6 +1837,8 @@ streamingNode:
 
 # Any configuration related to query views.
 queryView:
+  scheduler:
+    backgroundSearchUsers: "" # Comma-separated usernames whose QueryView searches yield to eligible foreground tasks. Empty disables classification. Background searches may starve.
   handoffPolicy:
     type: linear # New query plan handoff policy: linear or immediate. Unknown values use immediate. Linear shifts traffic between Up Views with the same schema and greatest LoadInfoVersion when the source DataVersion meets the target's minimum_handoff_data_version. Legacy targets require the same DataVersion.
     linear:

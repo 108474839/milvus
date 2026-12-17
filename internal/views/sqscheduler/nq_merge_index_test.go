@@ -597,3 +597,22 @@ func TestSQPollFollowerInlineBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestSQMergeIndexSeparatesBackground(t *testing.T) {
+	q := newHandlePendingQueue()
+	a, b, c := indexedSearch(t, 1), indexedSearch(t, 1), indexedSearch(t, 1)
+	b.owner.background = true
+	for _, r := range []*stageRequest{a, b, c} {
+		q.push(r)
+	}
+	var matches []*stageTask
+	collect := func(e *stageTask) bool { matches = append(matches, e); return true }
+	require.Equal(t, 1, q.visitMatches(a.entries[0], 1, collect))
+	require.Len(t, matches, 1)
+	require.Same(t, c.entries[0], matches[0])
+	require.Zero(t, q.visitMatches(b.entries[0], 1, collect))
+	for _, r := range []*stageRequest{b, c, a} {
+		require.True(t, q.remove(r.entries[0]))
+	}
+	require.Empty(t, q.nqMergeIndex)
+}
