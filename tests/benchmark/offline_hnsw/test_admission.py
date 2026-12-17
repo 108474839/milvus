@@ -68,6 +68,49 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.send(3), 0)
         self.assertEqual(self.send(4), 1)
 
+    def test_full_pool_observes_backlog_before_refill(self):
+        # The first job owns the only slot until the dispatcher sees pressure.
+        # Keep the signal present through the next poll, then overwrite it.
+        observed = threading.Event()
+        self.send(1)
+        self.send(2)
+        gate = Mock()
+        committed = []
+        recovery = []
+
+        def capacity(ceiling):
+            if not committed:
+                limit = self.gate.capacity(ceiling, now=3)
+                if self.gate.reason == "backlog":
+                    observed.set()
+                return limit
+            limit = self.send(4 + len(recovery))
+            recovery.append(limit)
+            return limit
+
+        def run(job):
+            if job == 0:
+                tmp = self.path.with_suffix(".tmp")
+                sample = json.loads(self.path.read_text())
+                sample.update(timestamp=3, backlogged=True)
+                tmp.write_text(json.dumps(sample))
+                tmp.replace(self.path)
+                if not observed.wait(3):
+                    raise TimeoutError("no feedback poll while full")
+
+        gate.capacity.side_effect = capacity
+        dispatch(
+            range(2),
+            run,
+            lambda j, _: committed.append(j),
+            lambda: False,
+            concurrency=1,
+            gate=gate,
+            poll=0.001,
+        )
+        self.assertEqual(recovery, [0, 1])
+        self.assertEqual(committed, [0, 1])
+
     def test_bad_samples(self):
         for payload in ("{", "null", "[]", "{}"):
             self.path.write_text(payload)
@@ -99,7 +142,9 @@ class DispatchTests(unittest.TestCase):
 
     def test_backoff_and_resume(self):
         gate = Mock()
-        gate.capacity.side_effect = [0, 0, 1, 0, 1, 1]
+        # Full-pool polls may repeat a window while a worker is running.
+        limits = iter([0, 0, 1, 0, 1])
+        gate.capacity.side_effect = lambda _: next(limits, 1)
         commits = []
         dispatch(
             range(3),
@@ -111,7 +156,7 @@ class DispatchTests(unittest.TestCase):
             poll=0.001,
         )
         self.assertEqual(commits, [(0, 0), (1, 1), (2, 2)])
-        self.assertEqual(gate.capacity.call_count, 6)
+        self.assertGreaterEqual(gate.capacity.call_count, 6)
 
     def test_fault_with_hole_in_checkpoints(self):
         # Complete batch 1 first, then fail batch 0 after 1 was checkpointed.

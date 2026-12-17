@@ -104,7 +104,9 @@ def dispatch(jobs, run, commit, stop, concurrency=1, gate=None, poll=0.05):
                     commit(finished, future.result())
             if job is not end and not paused:
                 paused = stop()
-                if not paused and len(active) < concurrency:
+                # Keep sampling even at capacity. A healthy window could
+                # overwrite a backlog signal before the next slot opens.
+                if not paused:
                     limit = concurrency if gate is None else gate.capacity(concurrency)
                     if gate is not None and (limit, gate.reason) != previous:
                         previous = (limit, gate.reason)
