@@ -141,16 +141,20 @@ class DispatchTests(unittest.TestCase):
             gate = Mock()
             gate.capacity.side_effect = admission
             with self.assertRaisesRegex(RuntimeError, "offline failure"):
-                execute(x, keys, root, "a", fault, 1, 6, 1, concurrency=2, gate=gate)
+                execute(
+                    x, keys, root, "a", fault, "fifo", 1, 6, 1, concurrency=2, gate=gate
+                )
             self.assertFalse((root / "results.npz").exists())
             self.assertTrue((root / "batch-000001.npz").exists())
-            resumed = execute(x, keys, root, "a", ok, 1, 6, 1, concurrency=3)
+            resumed = execute(x, keys, root, "a", ok, "fifo", 1, 6, 1, concurrency=3)
             self.assertEqual(resumed["new_calls"], 5)
             with np.load(root / "results.npz") as z:
                 np.testing.assert_array_equal(z["qid"], keys)
                 np.testing.assert_array_equal(z["ids"], x)
             self.assertEqual(
-                execute(x, keys, root, "a", ok, 1, 6, 1, gate=gate)["new_calls"],
+                execute(x, keys, root, "a", ok, "fifo", 1, 6, 1, gate=gate)[
+                    "new_calls"
+                ],
                 0,
             )
 
@@ -164,6 +168,7 @@ class DispatchTests(unittest.TestCase):
                 tmp,
                 "a",
                 self.fail,
+                "fifo",
                 1,
                 2,
                 1,

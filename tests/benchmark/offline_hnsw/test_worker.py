@@ -23,7 +23,7 @@ class WorkerTests(unittest.TestCase):
         return ids[:, None], x[:, :1]
 
     def job(self, fn, version=1):
-        return execute(self.x, self.keys, self.root, version, fn, 4, 13, 1)
+        return execute(self.x, self.keys, self.root, version, fn, "similar", 4, 13, 1)
 
     def test_failure(self):
         def interrupted(x, k):
@@ -66,10 +66,13 @@ class WorkerTests(unittest.TestCase):
             read_input(p)
 
     def test_plan(self):
-        for n in range(1, 36):
-            chunks = plan(self.x[:n], 3, 10)
-            self.assertTrue(all(0 < len(ix) <= 3 for ix in chunks))
-            np.testing.assert_array_equal(np.concatenate(chunks), np.arange(n))
+        for mode in ("similar", "fifo"):
+            for n in range(1, 36):
+                chunks = plan(self.x[:n], mode, 3, 10)
+                self.assertTrue(all(0 < len(ix) <= 3 for ix in chunks))
+                np.testing.assert_array_equal(
+                    np.sort(np.concatenate(chunks)), np.arange(n)
+                )
 
     def test_lock(self):
         def reenter(x, k):

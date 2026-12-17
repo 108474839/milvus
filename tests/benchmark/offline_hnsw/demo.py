@@ -34,17 +34,19 @@ def main():
         root = Path(tmp)
         faiss.write_index(idx, str(root / "demo.faiss"))
         np.savez(root / "in.npz", q=q, qid=np.arange(len(q))[::-1])
-        for size in (1, 16, 16):
+        for policy in ("fifo", "similar", "similar"):
             subprocess.run(
                 [
                     sys.executable,
                     str(Path(__file__).resolve().with_name("worker.py")),
                     "in.npz",
-                    f"job-{size}",
+                    policy,
                     "--index",
                     "demo.faiss",
+                    "--policy",
+                    policy,
                     "--batch",
-                    str(size),
+                    "16",
                     "--k",
                     "10",
                     "--ef",
@@ -54,12 +56,12 @@ def main():
                 cwd=root,
             )
         with (
-            np.load(root / "job-1/results.npz") as a,
-            np.load(root / "job-16/results.npz") as b,
+            np.load(root / "fifo/results.npz") as a,
+            np.load(root / "similar/results.npz") as b,
         ):
             for key in ("qid", "ids", "scores"):
                 np.testing.assert_array_equal(a[key], b[key])
-        print("Both batch sizes returned identical rows, top-10 IDs and scores.")
+        print("Two schedules returned identical rows, top-10 IDs and scores.")
 
 
 if __name__ == "__main__":

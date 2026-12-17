@@ -33,16 +33,33 @@ def atomic(path, **values):
         os.close(fd)
 
 
-def plan(q, batch, window):
-    """Keep the final, possibly short batch of every input window."""
-    if batch < 1 or window < batch:
+def plan(q, policy, batch, window):
+    """Balanced cosine bisection inside each window. Never changes q itself."""
+    if policy not in ("fifo", "similar") or batch < 1 or window < batch:
         raise ValueError("invalid plan")
     out = []
     for offset in range(0, len(q), window):
-        stop = min(offset + window, len(q))
-        out.extend(
-            np.arange(i, min(i + batch, stop)) for i in range(offset, stop, batch)
-        )
+        x = q[offset : offset + window]
+        if policy == "similar":
+            x = x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
+
+            def split(ids, x=x):
+                if len(ids) <= batch:
+                    return ids
+                v = x[ids]
+                # Two distant pivots, then one balanced centroid refinement.
+                a = v[np.argmin(v @ v[0])]
+                b = v[np.argmin(v @ a)]
+                mid = len(ids) // 2
+                order = np.argsort(v @ (a - b), kind="stable")
+                axis = v[order[mid:]].mean(0) - v[order[:mid]].mean(0)
+                ranked = ids[np.argsort(v @ axis, kind="stable")]
+                return np.concatenate((split(ranked[:mid]), split(ranked[mid:])))
+
+            ids = split(np.arange(len(x)))
+        else:
+            ids = np.arange(len(x))
+        out.extend(offset + ids[i : i + batch] for i in range(0, len(x), batch))
     return out
 
 
@@ -78,6 +95,7 @@ def execute(
     root,
     identity,
     search,
+    policy,
     batch,
     window,
     k,
@@ -94,7 +112,7 @@ def execute(
         cfg = json.dumps(
             {
                 "identity": identity,
-                "policy": "fifo",
+                "policy": policy,
                 "batch": batch,
                 "window": window,
                 "k": k,
@@ -114,7 +132,7 @@ def execute(
         else:
             if list(root.glob("*.npz")):
                 raise ValueError("orphaned output; use an empty directory")
-            jobs = plan(q, batch, window)
+            jobs = plan(q, policy, batch, window)
             atomic(
                 manifest,
                 config=cfg,
@@ -179,6 +197,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("input")
     p.add_argument("out")
+    p.add_argument("--policy", choices=["fifo", "similar"], default="fifo")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--window", type=int, default=4096)
     p.add_argument("--k", type=int, default=100)
@@ -285,6 +304,7 @@ def main():
             a.out,
             identity,
             search,
+            a.policy,
             a.batch,
             a.window,
             a.k,
