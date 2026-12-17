@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+*.npz
+*.faiss
+*.part
+*.h5
+*.csv
+*.log
+*.tmp
+job*/
