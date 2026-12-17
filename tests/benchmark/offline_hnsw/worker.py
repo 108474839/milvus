@@ -4,11 +4,14 @@ import argparse
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import time
 from pathlib import Path
 
 import numpy as np
+
+from admission import LatencyGate, dispatch
 
 
 def digest(path):
@@ -69,7 +72,20 @@ def check(ids, scores, n, k):
         raise ValueError("missing, duplicate or invalid result")
 
 
-def execute(q, keys, root, identity, search, batch, window, k, budget=0):
+def execute(
+    q,
+    keys,
+    root,
+    identity,
+    search,
+    batch,
+    window,
+    k,
+    budget=0,
+    *,
+    concurrency=1,
+    gate=None,
+):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -109,29 +125,46 @@ def execute(q, keys, root, identity, search, batch, window, k, budget=0):
             raise ValueError("invalid plan")
         ids = np.empty((len(q), k), np.int64)
         scores = np.empty((len(q), k), np.float32)
-        calls = 0
+        pending = []
         for j, ix in enumerate(jobs):
             dest = root / f"batch-{j:06d}.npz"
-            if dest.exists():
-                with np.load(dest) as z:
-                    if not np.array_equal(z["ix"], ix):
-                        raise ValueError("mismatched checkpoint")
-                    got, sim = z["ids"], z["scores"]
-                    check(got, sim, len(ix), k)
-            else:
-                if (root / "PAUSE").exists() or (
-                    budget and time.monotonic() - start >= budget
-                ):
-                    return {
-                        "state": "paused",
-                        "completed_batches": j,
-                        "new_calls": calls,
-                    }
-                got, sim = search(q[ix], k)
-                calls += 1
+            if not dest.exists():
+                pending.append(j)
+                continue
+            with np.load(dest) as z:
+                if not np.array_equal(z["ix"], ix):
+                    raise ValueError("mismatched checkpoint")
+                got, sim = z["ids"], z["scores"]
                 check(got, sim, len(ix), k)
-                atomic(dest, ix=ix, ids=got, scores=sim)
+                ids[ix], scores[ix] = got, sim
+
+        calls = 0
+
+        def stop():
+            return (root / "PAUSE").exists() or (
+                budget > 0 and time.monotonic() - start >= budget
+            )
+
+        def run(j):
+            return search(q[jobs[j]], k)
+
+        def commit(j, result):
+            nonlocal calls
+            ix = jobs[j]
+            got, sim = result
+            check(got, sim, len(ix), k)
+            atomic(root / f"batch-{j:06d}.npz", ix=ix, ids=got, scores=sim)
             ids[ix], scores[ix] = got, sim
+            calls += 1
+
+        if pending:
+            dispatch(pending, run, commit, stop, concurrency, gate)
+        if calls < len(pending):
+            return {
+                "state": "paused",
+                "completed_batches": len(jobs) - len(pending) + calls,
+                "new_calls": calls,
+            }
         atomic(root / "results.npz", qid=keys, ids=ids, scores=scores)
         return {
             "state": "done",
@@ -157,6 +190,16 @@ def main():
         default=0,
         help="soft seconds per invocation; zero disables",
     )
+    p.add_argument(
+        "--concurrency", type=int, default=1, help="maximum in-flight offline batches"
+    )
+    p.add_argument(
+        "--online-stats", type=Path, help="foreground window JSON, refreshed atomically"
+    )
+    p.add_argument("--target-ms", type=float, help="foreground p99 stop threshold")
+    p.add_argument(
+        "--max-age", type=float, default=3.0, help="maximum window age in seconds"
+    )
     backend = p.add_mutually_exclusive_group(required=True)
     backend.add_argument("--index")
     backend.add_argument("--collection")
@@ -166,12 +209,21 @@ def main():
     p.add_argument("--metric", choices=["IP", "COSINE", "L2"], default="IP")
     a = p.parse_args()
     if (
-        min(a.k, a.threads, a.batch) < 1
+        min(a.k, a.threads, a.batch, a.concurrency) < 1
         or a.ef < a.k
         or a.window < a.batch
+        or not np.isfinite(a.budget)
         or a.budget < 0
     ):
         p.error("require positive counts, ef >= k, window >= batch and budget >= 0")
+    if (a.online_stats is None) != (a.target_ms is None):
+        p.error("use --online-stats and --target-ms together")
+    gate = (
+        LatencyGate(a.online_stats, a.target_ms, a.max_age) if a.online_stats else None
+    )
+    if gate is not None:
+        logging.basicConfig()
+        logging.getLogger("admission").setLevel(logging.INFO)
     q, keys = read_input(a.input)
     identity = {"data": digest(a.input), "ef": a.ef}
     if a.index:
@@ -179,7 +231,6 @@ def main():
             p.error("local backend supports unfiltered IP only")
         import faiss
 
-        faiss.omp_set_num_threads(a.threads)
         index = faiss.read_index(a.index)
         if index.d != q.shape[1] or index.metric_type != faiss.METRIC_INNER_PRODUCT:
             p.error("incompatible IP index")
@@ -187,6 +238,7 @@ def main():
         identity.update(graph=digest(a.index), faiss=faiss.__version__)
 
         def search(v, k):
+            faiss.omp_set_num_threads(a.threads)
             d, i = index.search(v, k)
             return i, d
     else:
@@ -228,7 +280,17 @@ def main():
 
     try:
         summary = execute(
-            q, keys, a.out, identity, search, a.batch, a.window, a.k, a.budget
+            q,
+            keys,
+            a.out,
+            identity,
+            search,
+            a.batch,
+            a.window,
+            a.k,
+            a.budget,
+            concurrency=a.concurrency,
+            gate=gate,
         )
         print(json.dumps(summary))
         if summary["state"] != "done":
