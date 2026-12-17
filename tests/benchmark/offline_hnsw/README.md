@@ -112,3 +112,29 @@ tmp.replace(path)
   guaranteed SLO. Cap aggregate demand separately across multiple jobs.
   Faiss uses --threads per in-flight call. Avoid oversubscribing the host.
   Existing serial checkpoints can be resumed with a different concurrency cap.
+
+## Mixed-load experiment
+
+After GloVe preparation, run on an isolated machine. Pick two allowed CPUs.
+The following is a local Faiss contention experiment, independent of Milvus.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 taskset -c 0,1 python mixed.py \
+  --rounds 3 --steps 6 --window 0.5 --low 200 --high 700 \
+  --workers 3 --cap 3 --batch 8 --target-ms 12 > mixed.jsonl
+```
+
+Each round rotates the order of online-only, fixed-cap, P99 feedback and P99
+plus backlog feedback. Three phases send single-vector arrivals at low, high
+and low rates. Arrival times are independent of responses. Foreground and
+background read separate query slices on the same graph. The background
+uses the worker dispatcher with an unlimited stream of batches and no
+checkpoint I/O. In guarded mode the client reports a backlog as soon as
+unfinished online calls outnumber its foreground workers.
+
+Every JSON line contains one run. Latency starts at the scheduled arrival
+and includes client queueing. Window feedback counts unfinished calls at
+their age so far. Final P99 uses actual completion times, including drain.
+Offline throughput counts only batches completed within the schedule.
+The benchmark holds request futures for the trial and is intended for short
+local runs. Adjust the rates to the measured hardware capacity.
