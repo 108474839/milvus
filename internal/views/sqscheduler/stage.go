@@ -71,6 +71,7 @@ func (h *SQHandle) submit(requests []*stageRequest) error {
 	}
 	if admission != nil {
 		if err := admission.admit(h, now, expires); err != nil {
+			h.observeResult("rejected")
 			return err
 		}
 	}

@@ -63,7 +63,7 @@ func (h *SQHandle) Poll(task *physicalTask) (*physicalTask, PollResult) {
 func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error, memberErrors []error) (*physicalTask, PollResult) {
 	elapsed := time.Since(start)
 	primary := task.members[0].request
-	s.observeExecution(primary.op, start)
+	s.observeExecution(primary, elapsed)
 	if task.cancel != nil {
 		task.cancel(nil)
 	}
@@ -72,12 +72,14 @@ func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error,
 	s.slots.release(primary.gpu)
 	// A worker can reclaim a slot for either a successor or another pending
 	// segment without going through dispatchLoop. Yield on both paths. All
-	// members of this physical task share one class, so advancing them cannot
-	// publish new foreground work while we hold mu.
+	// members share a class. Publish successors on a class change so the
+	// dispatcher can recheck eligibility and deadlines before charging a turn.
 	yieldSlot := false
 	if primary.owner.background {
 		head := s.queue.peek(s.slots.gpuAvailable())
 		yieldSlot = head != nil && !head.request.owner.background
+	} else if s.foregroundStreak > 0 {
+		yieldSlot = s.backgroundDueLocked(s.slots.gpuAvailable()) != nil
 	}
 	var local *physicalTask
 	published := false
@@ -187,12 +189,13 @@ func (h *SQHandle) advanceLocked(e *stageTask, elapsed time.Duration, err error)
 
 // Reserve before publishing so the dispatcher can never steal the local entry.
 func (s *SQScheduler) claimLocalLocked(r *stageRequest) *physicalTask {
-	s.slots.acquire(r.gpu)
+	s.acquireLocked(r)
 	entry := r.entries[0]
 	entry.queued = false
 	r.first = 1
 	task := &physicalTask{members: []*stageTask{entry}, ctx: r.owner.ctx, live: 1}
 	task.claim(entry)
 	s.metrics.TaskQueueWait.WithLabelValues(s.nodeLabel(), r.op, "dispatched").Observe(0)
+	s.metrics.ClassQueueWait.WithLabelValues(s.nodeLabel(), r.owner.class()).Observe(0)
 	return task
 }

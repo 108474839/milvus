@@ -13,6 +13,10 @@ var (
 
 // SQSchedulerMetrics records stage and task activity separately for each worker role.
 type SQSchedulerMetrics struct {
+	BackgroundTurns   *prometheus.CounterVec
+	ClassQueueWait    *prometheus.HistogramVec
+	ClassExecution    *prometheus.HistogramVec
+	ClassRequests     *prometheus.CounterVec
 	PendingTasks      *prometheus.GaugeVec
 	ActiveSlots       *prometheus.GaugeVec
 	OpenHandles       *prometheus.GaugeVec
@@ -26,6 +30,24 @@ type SQSchedulerMetrics struct {
 
 func newSQSchedulerMetrics(role string) *SQSchedulerMetrics {
 	return &SQSchedulerMetrics{
+		BackgroundTurns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: milvusNamespace, Subsystem: role,
+			Name: "view_background_turns_total", Help: "Background reservations that took priority over eligible foreground work at the dispatch interval.",
+		}, []string{nodeIDLabelName}),
+		ClassQueueWait: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: milvusNamespace, Subsystem: role,
+			Name: "view_class_queue_wait_ms", Help: "Queue wait of each dispatched logical task in milliseconds, including zero for inline successors.",
+			Buckets: subMsBuckets,
+		}, []string{nodeIDLabelName, "workload"}),
+		ClassExecution: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: milvusNamespace, Subsystem: role,
+			Name: "view_class_execution_ms", Help: "Physical task execution duration by workload in milliseconds. Merged scans count once.",
+			Buckets: subMsBuckets,
+		}, []string{nodeIDLabelName, "workload"}),
+		ClassRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: milvusNamespace, Subsystem: role,
+			Name: "view_class_requests_total", Help: "Scheduler handle outcomes including requests rejected at queue admission.",
+		}, []string{nodeIDLabelName, "workload", "outcome"}),
 		PendingTasks: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: milvusNamespace, Subsystem: role,
 			Name: "view_pending_segments", Help: "Logical Search and Query tasks waiting for dispatch.",
@@ -89,5 +111,6 @@ func newSQSchedulerMetrics(role string) *SQSchedulerMetrics {
 }
 
 func (m *SQSchedulerMetrics) register(registry *prometheus.Registry) {
+	registry.MustRegister(m.BackgroundTurns, m.ClassQueueWait, m.ClassExecution, m.ClassRequests)
 	registry.MustRegister(m.PendingTasks, m.ActiveSlots, m.OpenHandles, m.TaskQueueWait, m.StageQueueWait, m.TaskExecution, m.SearchGroupNQ, m.SearchGroupSize, m.SearchGroupProbes)
 }

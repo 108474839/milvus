@@ -616,3 +616,45 @@ func TestSQMergeIndexSeparatesBackground(t *testing.T) {
 	}
 	require.Empty(t, q.nqMergeIndex)
 }
+
+// Two logical scans in the merged visit consume one of the two foreground
+// turns. Counting either the queue entries or handles here would yield early.
+func TestSQDispatchIntervalMergedClaim(t *testing.T) {
+	setExecutionSlots(t, "1")
+	cfg := &paramtable.Get().QueryViewCfg
+	temporaryConfig(t, &cfg.BackgroundSearchUsers, "batch")
+	temporaryConfig(t, &cfg.BackgroundDispatchInterval, "3")
+	s := NewSQScheduler(863, metrics.QueryNodeSQScheduler)
+	t.Cleanup(s.Close)
+	busy := newPollHandle(t, s)
+	gate, entered := make(chan struct{}, 1), make(chan int, 1)
+	defer close(gate)
+	require.NoError(t, busy.submit([]*stageRequest{blockingRead(busy.ctx, "query", 1, entered, gate)}))
+	receive(t, entered)
+	a, b := newPollHandle(t, s), newPollHandle(t, s)
+	bg := backgroundTestHandle(t, s, "search", "batch")
+	primary, follower := indexedSearch(t, 1, 2, 3), indexedSearch(t, 1)
+	primary.ctx, follower.ctx = a.ctx, b.ctx
+	order := make(chan string, 5)
+	primary.visit = func(context.Context, int) error { order <- "F"; return nil }
+	follower.visit = primary.visit
+	back := newStageRequest(bg.ctx, "search", 1)
+	back.visit = func(context.Context, int) error { order <- "B"; return nil }
+	patch := mockey.Mock(scanMergedSegment).To(func(_ context.Context, members []*stageTask) ([]error, error) {
+		order <- fmt.Sprintf("M%d", len(members))
+		return nil, nil
+	}).Build()
+	defer patch.UnPatch()
+	require.NoError(t, bg.submit([]*stageRequest{back}))
+	require.NoError(t, a.submit([]*stageRequest{primary}))
+	require.NoError(t, b.submit([]*stageRequest{follower}))
+	gate <- struct{}{}
+	for _, h := range []*SQHandle{busy, a, b, bg} {
+		receive(t, h.run.done)
+		require.NoError(t, h.run.err)
+	}
+	for _, want := range []string{"M2", "F", "B", "F"} {
+		require.Equal(t, want, receive(t, order))
+	}
+	require.Empty(t, order)
+}

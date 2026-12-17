@@ -218,6 +218,11 @@ func (h *SQHandle) retireLocked(r *stageRequest) {
 }
 
 func (h *SQHandle) finishLocked() {
+	if h.run.err == nil {
+		h.observeResult("completed")
+	} else {
+		h.observeResult(queueOutcome(h.run.err))
+	}
 	if h.admission != nil {
 		h.leaveAdmission()
 	}
