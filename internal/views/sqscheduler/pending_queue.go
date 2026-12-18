@@ -19,8 +19,11 @@ type stageTask struct {
 }
 
 // One heap entry per handle with unclaimed work of this resource class.
-// The rank is immutable. Removing the front stage never changes its priority.
+// Foreground lanes keep their original handle rank. Background lanes get
+// a fresh turn after advancing a scan so queued batches can visit the
+// same segment before any one batch consumes all of its segments.
 type handleLane struct {
+	turn   uint64
 	stages list.List
 	index  int
 	owner  *SQHandle
@@ -65,11 +68,12 @@ type handlePendingQueue struct {
 	classLanes // foreground
 	background classLanes
 	nqMergeIndex
-	depth int
+	depth    int
+	nextTurn uint64
 }
 
 func newClassLanes() classLanes {
-	less := func(a, b *handleLane) bool { return a.owner.rank < b.owner.rank }
+	less := func(a, b *handleLane) bool { return a.turn < b.turn }
 	setIndex := func(l *handleLane, i int) { l.index = i }
 	return classLanes{cpu: typeutil.NewIndexedHeap(less, setIndex), gpu: typeutil.NewIndexedHeap(less, setIndex)}
 }
@@ -103,6 +107,11 @@ func (q *handlePendingQueue) push(r *stageRequest) {
 	l.owner = r.owner
 	r.element = l.stages.PushBack(r)
 	if l.stages.Len() == 1 {
+		l.turn = r.owner.rank
+		if r.owner.background {
+			q.nextTurn++
+			l.turn = q.nextTurn
+		}
 		heap.Push(l)
 	}
 	q.depth += len(r.entries) - r.first
@@ -126,7 +135,7 @@ func (q *classLanes) peek(gpuAvailable bool) *stageTask {
 		lane = q.cpu.Peek()
 	}
 	if gpuAvailable && q.gpu.Len() > 0 {
-		if gpu := q.gpu.Peek(); lane == nil || gpu.owner.rank < lane.owner.rank {
+		if gpu := q.gpu.Peek(); lane == nil || gpu.turn < lane.turn {
 			lane = gpu
 		}
 	}
@@ -147,12 +156,23 @@ func (q *handlePendingQueue) remove(task *stageTask) bool {
 		for r.first < len(r.entries) && !r.entries[r.first].queued {
 			r.first++
 		}
-		if r.first == len(r.entries) {
+		drained := r.first == len(r.entries)
+		backgroundScan := r.owner.background && r.search != nil
+		if drained || backgroundScan {
 			l, heap := q.lane(r)
-			l.stages.Remove(r.element)
-			r.element = nil
+			// A batched follower may belong to a later Hybrid branch.
+			// Only advancing the lane head consumes the handle's turn.
+			wasHead := l.stages.Front() == r.element
+			if drained {
+				l.stages.Remove(r.element)
+				r.element = nil
+			}
 			if l.stages.Len() == 0 {
 				heap.Remove(l.index)
+			} else if backgroundScan && wasHead && r.owner.run.err == nil && l.head().request.search != nil {
+				q.nextTurn++
+				l.turn = q.nextTurn
+				heap.Fix(l.index)
 			}
 		}
 	}
