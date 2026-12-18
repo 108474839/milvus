@@ -19,11 +19,8 @@ type stageTask struct {
 }
 
 // One heap entry per handle with unclaimed work of this resource class.
-// Foreground lanes keep their original handle rank. Background lanes get
-// a fresh turn after advancing a scan so queued batches can visit the
-// same segment before any one batch consumes all of its segments.
+// The rank is immutable. Removing the front stage never changes its priority.
 type handleLane struct {
-	turn   uint64
 	stages list.List
 	index  int
 	owner  *SQHandle
@@ -68,12 +65,11 @@ type handlePendingQueue struct {
 	classLanes // foreground
 	background classLanes
 	nqMergeIndex
-	depth    int
-	nextTurn uint64
+	depth int
 }
 
 func newClassLanes() classLanes {
-	less := func(a, b *handleLane) bool { return a.turn < b.turn }
+	less := func(a, b *handleLane) bool { return a.owner.rank < b.owner.rank }
 	setIndex := func(l *handleLane, i int) { l.index = i }
 	return classLanes{cpu: typeutil.NewIndexedHeap(less, setIndex), gpu: typeutil.NewIndexedHeap(less, setIndex)}
 }
@@ -107,11 +103,6 @@ func (q *handlePendingQueue) push(r *stageRequest) {
 	l.owner = r.owner
 	r.element = l.stages.PushBack(r)
 	if l.stages.Len() == 1 {
-		l.turn = r.owner.rank
-		if r.owner.background {
-			q.nextTurn++
-			l.turn = q.nextTurn
-		}
 		heap.Push(l)
 	}
 	q.depth += len(r.entries) - r.first
@@ -135,7 +126,7 @@ func (q *classLanes) peek(gpuAvailable bool) *stageTask {
 		lane = q.cpu.Peek()
 	}
 	if gpuAvailable && q.gpu.Len() > 0 {
-		if gpu := q.gpu.Peek(); lane == nil || gpu.turn < lane.turn {
+		if gpu := q.gpu.Peek(); lane == nil || gpu.owner.rank < lane.owner.rank {
 			lane = gpu
 		}
 	}
@@ -163,13 +154,6 @@ func (q *handlePendingQueue) remove(task *stageTask) bool {
 			if l.stages.Len() == 0 {
 				heap.Remove(l.index)
 			}
-		} else if r.owner.background && r.search != nil && r.owner.run.err == nil {
-			// A merged follower advances too. Removing a later entry out of
-			// order leaves this lane's current turn intact.
-			l, heap := q.lane(r)
-			q.nextTurn++
-			l.turn = q.nextTurn
-			heap.Fix(l.index)
 		}
 	}
 	if s := r.search; s != nil && s.bucket != nil && s.reads.Segments[task.index].ReadIdentity != nil {

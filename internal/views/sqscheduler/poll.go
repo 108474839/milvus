@@ -113,15 +113,6 @@ func (s *SQScheduler) commitPoll(task *physicalTask, start time.Time, err error,
 		if head == nil {
 			break
 		}
-		// Continuing the same background handle here would bypass the
-		// turn change made by remove. Reuse this slot for the next lane.
-		if primary.owner.background && head.request.search != nil {
-			head = s.queue.peekBackground(s.slots.gpuAvailable())
-			if head == nil {
-				// The GPU limit can change after pendingLocked checks it.
-				break
-			}
-		}
 		// A canceled NQ member can invalidate the selection. Its entries
 		// have been removed, so retry with the remaining work.
 		local = s.reserveLocked(head)
