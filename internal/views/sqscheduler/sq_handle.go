@@ -3,10 +3,12 @@ package sqscheduler
 import (
 	"container/list"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/milvus-io/milvus/internal/util/streamingutil/service/contextutil"
 	"github.com/milvus-io/milvus/internal/views/viewerror"
+	"github.com/milvus-io/milvus/pkg/v3/util/paramtable"
 )
 
 type SQInput[T any] struct{ Payload T }
@@ -55,6 +57,7 @@ type SQHandle struct {
 	meta              SQMeta
 	closed            bool
 	rank              uint64
+	background        bool // fixed at BeginSQ, including successors and merged followers
 	cpu, gpu          handleLane
 	run               *handleExecution
 	stages            []*stageRequest // current stage per independent branch
@@ -101,6 +104,11 @@ func (h *SQHandle) clearQueueBudget() {
 
 func (s *SQScheduler) BeginSQ(ctx context.Context, in SQInput[SQMeta]) (SQOutput[*SQHandle], error) {
 	deadline := contextutil.QueryQueueDeadline(ctx)
+	// Snapshot the policy outside the dispatcher lock. A config refresh
+	// must never change the ordering of a handle already in a heap.
+	meta := in.Payload
+	background := meta.Operation == "search" && meta.Username != "" &&
+		slices.Contains(paramtable.Get().QueryViewCfg.BackgroundSearchUsers.GetAsStrings(), meta.Username)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -110,7 +118,7 @@ func (s *SQScheduler) BeginSQ(ctx context.Context, in SQInput[SQMeta]) (SQOutput
 		return SQOutput[*SQHandle]{}, err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	h := &SQHandle{scheduler: s, ctx: ctx, cancel: cancel, meta: in.Payload, admissionDeadline: deadline}
+	h := &SQHandle{scheduler: s, ctx: ctx, cancel: cancel, meta: meta, background: background, admissionDeadline: deadline}
 	s.handles[h] = struct{}{}
 	s.observeHandles()
 	s.wg.Add(1)
