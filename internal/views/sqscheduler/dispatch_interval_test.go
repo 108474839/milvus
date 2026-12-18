@@ -92,3 +92,75 @@ func TestSQDispatchIntervalEligibility(t *testing.T) {
 	s.acquireLocked(fg)
 	require.Zero(t, s.foregroundStreak)
 }
+
+// Count only opportunities for the waiting GPU scan. A CPU claim made
+// while the GPU is busy must neither spend nor erase a turn.
+func TestSQDispatchIntervalAcrossGPUSaturation(t *testing.T) {
+	setExecutionSlots(t, "2")
+	cfg := paramtable.Get()
+	temporaryConfig(t, &cfg.QueryNodeCfg.MaxGpuReadConcurrency, "1")
+	temporaryConfig(t, &cfg.QueryViewCfg.BackgroundSearchUsers, "batch")
+	temporaryConfig(t, &cfg.QueryViewCfg.BackgroundDispatchInterval, "3")
+	s := NewSQScheduler(865, metrics.QueryNodeSQScheduler)
+	t.Cleanup(s.Close)
+	fg, bg := newPollHandle(t, s), backgroundTestHandle(t, s, "search", "batch")
+	gate, order := make(chan struct{}, 1), make(chan byte, 5)
+	defer close(gate)
+	submitGPU := func(h *SQHandle, n int, label byte) {
+		r := newStageRequest(h.ctx, "search", n)
+		r.gpu = true
+		r.visit = func(context.Context, int) error {
+			order <- label
+			<-gate
+			return nil
+		}
+		require.NoError(t, h.submit([]*stageRequest{r}))
+	}
+	submitGPU(fg, 4, 'F')
+	require.Equal(t, byte('F'), receive(t, order))
+	submitGPU(bg, 1, 'B')
+	for range 2 {
+		gate <- struct{}{}
+		require.Equal(t, byte('F'), receive(t, order))
+		cpu := newPollHandle(t, s)
+		r := newStageRequest(cpu.ctx, "query", 1)
+		r.visit = func(context.Context, int) error { return nil }
+		require.NoError(t, cpu.submit([]*stageRequest{r}))
+		receive(t, cpu.run.done)
+		require.NoError(t, cpu.run.err)
+	}
+	gate <- struct{}{}
+	require.Equal(t, byte('B'), receive(t, order))
+}
+
+// Cancel the only waiting background handle just before its turn. A later
+// batch must not inherit that turn ahead of an already queued foreground RPC.
+func TestSQDispatchIntervalAfterCancel(t *testing.T) {
+	setExecutionSlots(t, "1")
+	cfg := &paramtable.Get().QueryViewCfg
+	temporaryConfig(t, &cfg.BackgroundSearchUsers, "batch")
+	temporaryConfig(t, &cfg.BackgroundDispatchInterval, "2")
+	s := NewSQScheduler(866, metrics.QueryNodeSQScheduler)
+	t.Cleanup(s.Close)
+	busy := newPollHandle(t, s)
+	gate, entered := make(chan struct{}, 1), make(chan int, 2)
+	defer close(gate)
+	require.NoError(t, busy.submit([]*stageRequest{blockingRead(busy.ctx, "query", 2, entered, gate)}))
+	receive(t, entered)
+	order := make(chan byte, 3)
+	submit := func(user string) *SQHandle {
+		h := backgroundTestHandle(t, s, "search", user)
+		r := newStageRequest(h.ctx, "search", 1)
+		r.visit = func(context.Context, int) error { order <- user[0]; return nil }
+		require.NoError(t, h.submit([]*stageRequest{r}))
+		return h
+	}
+	old := submit("batch")
+	gate <- struct{}{}
+	receive(t, entered)
+	old.Close()
+	submit("online")
+	submit("batch")
+	gate <- struct{}{}
+	require.Equal(t, byte('o'), receive(t, order))
+}

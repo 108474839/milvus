@@ -164,14 +164,14 @@ func (s *SQScheduler) dispatchLoop() {
 // A failed or expired selection cannot spend a turn. The class gets a share
 // of claims, not elapsed time: operators are non-preemptible.
 func (s *SQScheduler) acquireLocked(r *stageRequest) {
-	if r.owner.background {
+	if r.owner.background || s.queue.peekBackground(true) == nil {
 		s.foregroundStreak = 0
-	} else if s.queue.peekBackground(true) == nil || s.queue.peekBackground(s.slots.gpuAvailable()) == nil {
+	} else if n := paramtable.Get().QueryViewCfg.BackgroundDispatchInterval.GetAsInt(); n < 2 {
 		s.foregroundStreak = 0
-	} else if n := paramtable.Get().QueryViewCfg.BackgroundDispatchInterval.GetAsInt(); n >= 2 {
+	} else if s.queue.peekBackground(s.slots.gpuAvailable()) != nil {
+		// While all pending background work is GPU-blocked, unrelated
+		// CPU claims must neither advance nor erase its progress.
 		s.foregroundStreak = min(s.foregroundStreak+1, n-1)
-	} else {
-		s.foregroundStreak = 0
 	}
 	s.slots.acquire(r.gpu)
 }

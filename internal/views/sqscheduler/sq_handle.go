@@ -194,6 +194,11 @@ func (h *SQHandle) terminateLocked(err error) {
 			h.retireLocked(r)
 		}
 	}
+	// The last waiting batch can leave without a reservation. Do not
+	// transfer its turn to an unrelated batch arriving after cancellation.
+	if h.background && s.foregroundStreak > 0 && s.queue.peekBackground(true) == nil {
+		s.foregroundStreak = 0
+	}
 	s.observeDepth()
 	h.finishLocked()
 }
